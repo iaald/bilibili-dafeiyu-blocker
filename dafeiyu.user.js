@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         屏蔽大肥鱼
 // @namespace    dafeiyu
-// @version      1.6.1
+// @version      1.6.2
 // @description  屏蔽B站评论区里的大肥鱼（简繁通吃），并可批量删除 / 拉黑
 // @match        https://www.bilibili.com/*
 // @match        https://t.bilibili.com/*
@@ -745,11 +745,13 @@
       return seen['' + rpid] || null;
     }
 
-    function markHidden(items, marks) {
+    function markHidden(items, marks, sourcePage) {
       var changed = false;
       function mark(id, kind) {
         var item = find(id);
-        if (!item || item.hidden) return;
+        if (!item) return;
+        if (sourcePage !== undefined) item.hiddenPage = sourcePage;
+        if (item.hidden) return;
         item.hidden = kind;
         changed = true;
       }
@@ -1474,7 +1476,7 @@
      * r: { items, marks }，由 Filter 产出。
      */
     function settle(r) {
-      var changed = Pool.markHidden(r.items, r.marks);
+      var changed = Pool.markHidden(r.items, r.marks, r.sourcePage);
       Counter.mark(r.marks);
       if (!Counter.add(r.items) && !changed) return false;
       if (onChanged) onChanged();
@@ -2035,9 +2037,14 @@
       if (s.commit) sink.commit = s.commit;
     }
 
-    function digest(json, kind, first) {
+    function sourcePage() { return location.pathname + location.search; }
+
+    function digest(json, kind, first, page) {
+      /* 切换稿件后回到的旧响应不能清空新稿件的评论池。 */
+      if (page !== undefined && page !== sourcePage()) return null;
       if (first) { sink.onFirstPage(); sink.beforeFirstPage(); }
       var r = Filter.payload(json, kind);
+      if (r && page !== undefined) r.sourcePage = page;
       if (first) sink.afterFirstPage();
       return r;
     }
@@ -2057,6 +2064,7 @@
         if (!kind) return promise;
 
         var first = Pure.isFirstPageReq(url, kind);
+        var page = sourcePage();
 
         return promise.then(function (res) {
           if (!res || !res.ok) return res;
@@ -2073,7 +2081,7 @@
             try { json = JSON.parse(txt); } catch (e) { return res; }
 
             var r = null;
-            try { r = digest(json, kind, first); } catch (e) { return res; }
+            try { r = digest(json, kind, first, page); } catch (e) { return res; }
             if (!r || !r.items.length) return res;
 
             var out;
@@ -2134,7 +2142,7 @@
 
           var obj = isJson ? raw : JSON.parse(raw);
           /* 同 fetch：先清上一轮，再解析这一份，顺序反了会把新数据一起清掉 */
-          var f = digest(obj, xhr.__dfyKind, xhr.__dfyFirst);
+          var f = digest(obj, xhr.__dfyKind, xhr.__dfyFirst, xhr.__dfyPage);
           if (!f || !f.items.length) return (xhr.__dfyCache = null);
           f.isJson = isJson;
           f.obj = obj;
@@ -2158,6 +2166,7 @@
       proto.send = function () {
         var xhr = this;
         if (xhr.__dfyKind) {
+          xhr.__dfyPage = sourcePage();
           try {
             Object.defineProperty(xhr, 'responseText', {
               configurable: true,
@@ -2182,7 +2191,7 @@
       XHR.__dfy = 1;
     }
 
-    return { hookFetch: hookFetch, hookXHR: hookXHR, digest: digest, bind: bind };
+    return { hookFetch: hookFetch, hookXHR: hookXHR, digest: digest, bind: bind, sourcePage: sourcePage };
   })();
 
   /* ==================================================================
@@ -3409,6 +3418,31 @@
   });
 
   /* ---- 页面级钩子 ---- */
+
+  /* 收集器点击时才读本轮屏蔽记录。JSON 字符串可跨油猴脚本的沙箱传递。 */
+  document.addEventListener('dfy:request-hidden-comments', function (event) {
+    var section = event.target;
+    var selector = 'bili-comments, .reply-warp';
+    if (!section || !section.matches || !section.matches(selector)) return;
+
+    var oid = section.getAttribute('oid') || section.getAttribute('data-oid');
+    if (!/^\d+$/.test(oid || '')) {
+      var mount = findMount();
+      var root = section.shadowRoot || section;
+      var primary = mount && root.contains(mount.parent);
+      if (!primary && document.querySelectorAll(selector).length !== 1) return;
+      oid = Page.oid();
+    }
+
+    var page = Hooks.sourcePage();
+    var records = [];
+    Pool.items().forEach(function (item) {
+      if (!item.hidden || item.pinned || item.hiddenPage !== page) return;
+      if (oid && item.oid !== oid) return;
+      records.push({ rpid: item.rpid, mid: item.mid, name: item.name, text: item.text });
+    });
+    section.dispatchEvent(new CustomEvent('dfy:hidden-comments', { detail: JSON.stringify(records) }));
+  });
 
   /*
    * 账本是攒批写的，所以必须有卸载钩子兜底：
