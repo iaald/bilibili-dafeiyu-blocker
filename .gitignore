@@ -15,3 +15,7 @@ CODE_REVIEW.md
 *.jpeg
 *.png
 shipin/
+
+# 虚拟环境
+.venv/
+bilibili-*.json
