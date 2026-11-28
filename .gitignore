@@ -19,3 +19,4 @@ shipin/
 # 虚拟环境
 .venv/
 bilibili-*.json
+node_modules/
