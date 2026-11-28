@@ -39,7 +39,7 @@ L0 纯逻辑    纯函数与常量
 |---|---|
 | `TIMING` `LIMITS` `DEFAULT_CONFIG` `BLOCK_BATCH` | 全部魔数 |
 | `S2T` / `expandWord` / `buildWordsRe` / `escapeRe` | 简繁展开与正则构建 |
-| `RE_NAME` `RE_BRAND` `RE_CHAR` `RE_QUOTE` `RE_KILLP` `RE_AT` | 判定正则 |
+| `RE_NAME` `RE_BRAND` `RE_CHAR` `RE_QUOTE` `RE_KILLP` | 判定正则 |
 | `isBlocked(reply, ctx)` | 判定内核 |
 | `apiKind` `isFirstPageReq` | URL 分类与首屏判定 |
 | `explain` `shouldRetry` `isFatal` | 错误码 |
@@ -52,8 +52,8 @@ L0 纯逻辑    纯函数与常量
 | 模块 | 职责 | 主要 API |
 |---|---|---|
 | `Store` | storage 读写，全脚本唯一一处 try/catch 包 storage | `readConf` `writeConf` `readBook` `writeBook` |
-| `Config` | tier / sub / showCount / showActs / words | `set` `save` `saveAndVerify` + 各字段查询 |
-| `Pool` | 评论池、环形游标、rpid 索引、失效版本号 | `add` `find` `reset` `bump` `markHit` `markPinned` `rejudge` `items` `length` `ver` |
+| `Config` | tier / sub / showCount / words / names | `set` `save` `saveAndVerify` + 各字段查询 |
+| `Pool` | 评论池、环形游标、rpid 索引、失效版本号 | `add` `find` `reset` `bump` `markHidden` `markPinned` `items` `length` `ver` |
 | `Page` | 稿件上下文：oid / 代数 gen / UP 主 / 置顶集合 | `setOid` `gen` `setUpper` `addPinned` `isPinned` `reset` |
 | `Ledger` | 账本（拉黑表 m / 删除表 r） | `addMids` `markDeleted` `flush` `prune` `list` `hasMid` `isDeleted` `clear` `onChange` |
 | `Counter` | 已清计数 + 去重表 | `state` `total` `reset` `add` `mark` |
@@ -67,8 +67,8 @@ L0 纯逻辑    纯函数与常量
 |---|---|
 | `Judge` | 给纯函数接上当前配置：判定上下文、自定义屏蔽词 / 用户名的正则三态缓存 |
 | `Filter` | `payload(json, kind)` 改接口数据 + 记池子，是「数据进页面」的核心 |
-| `Candidates` | 删除 / 拉黑候选集，带版本号缓存 |
-| `CounterSink` | 计数提交，通过注入的回调触发重画 |
+| `Candidates` | 按发送者 UID 汇总屏蔽记录，检查删除和拉黑的资格 |
+| `CounterSink` | 在过滤后的响应交给页面时记录屏蔽的评论并提交计数，通过注入的回调触发重画 |
 | `Settings` | 改档位 / 楼中楼 / 屏蔽词 / 屏蔽用户名的统一入口 |
 | `Lifecycle` | 首屏、换稿件 |
 
@@ -110,14 +110,11 @@ fetch / XHR → clone 响应 → JSON.parse → Filter.payload → 改过的 JSO
 |---|---|---|
 | 0 | 自定义屏蔽用户名、账号名含「肥鱼」 | 全部（只看名字） |
 | 1 | 自定义屏蔽词 | 全部 |
-| 3 | `@` | 到此为止（atonly） |
-| 4 | 品牌词（大肥鱼 / 肥鱼 / 鲸鱼 / 大肥鲸 / 鲸鱼娘 / 本鲸 / 本鱼 / 本肥鱼 / 主人） | cup 以上 |
-| 5 | `@` | 到此为止（cup） |
-| 6 | 单字 `鱼` / `鲸` | 到此为止（standard） |
-| 7 | 全角标点 / 破折号 / 直角引号 | kill |
+| 2 | 品牌词（大肥鱼 / 肥鱼 / 鲸鱼 / 大肥鲸 / 鲸鱼娘 / 本鲸 / 本鱼 / 本肥鱼 / 主人） | cup / standard / kill |
+| 3 | 单字 `鱼` / `鲸` | kill |
+| 4 | 全角标点 / 破折号 / 直角引号 | kill |
 
-`@` 必须真的圈到人：`RE_AT` 要求 `@` 前不是 `\w.+-`、后跟像人名的字符，
-所以 `12345@qq.com` 这类裸 `@` 不算。判 `@` 前会先剥掉 B站自动拼的「回复 @xxx :」前缀。
+旧配置值 `atonly` 保留兼容，当前表示只应用自定义屏蔽词、用户名和账号名规则。`cup` 与 `standard` 目前的内置正文规则相同。
 
 **账号名有意只认「肥鱼」**：它优先级最高（命中就不看档位），宁可窄。名字只有「鲸」的靠正文兜底。
 
@@ -130,8 +127,7 @@ fetch / XHR → clone 响应 → JSON.parse → Filter.payload → 改过的 JSO
 
 ## 七、状态设计要点
 
-**`Pool.ver()` 是唯一失效版本号。** 池子内容、命中标记、账本、自己 mid 任何变化都走 `bump()`。
-缓存忘失效的代价从「数字过期」变成「多算一次」，方向安全。
+**`Pool.ver()` 是屏蔽记录的失效版本号。** 池子、屏蔽标记、账本或登录信息变化时通过 `bump()` 通知界面刷新。屏蔽规则变化会作用于后续响应。
 
 **池满用环形覆盖而非 shift**：shift 对 2 万元素是 O(n) 搬移，而这在滚动热路径上。池子因此无序，但下游候选集都是纯筛选。
 
@@ -177,7 +173,6 @@ fetch / XHR → clone 响应 → JSON.parse → Filter.payload → 改过的 JSO
   tier: 'standard',   // cup | standard | kill | atonly
   sub: 'only',        // only | whole | none
   showCount: true,    // 评论区顶部显示「已清 N 条」
-  showActs: false,    // 横幅右侧（误判提醒 + 删除 / 拉黑按钮）
   words: [],          // 自定义屏蔽词
   names: []           // 自定义屏蔽用户名（包含即命中，所有档位生效）
 }
@@ -190,10 +185,9 @@ fetch / XHR → clone 响应 → JSON.parse → Filter.payload → 改过的 JSO
 
 三块 Shadow DOM 互不影响：`host`（主面板）、`subHost`（屏蔽词二级页）、`bHost`（横幅）。
 
-- **横幅右侧默认收起**（`showActs`）。收起用 `display:none` 而非摘节点 —— 摘了再插要重走 Shadow DOM 布局，
-  而且 `bDel` / `bBlk` 的置灰状态、签名守卫还引用着它们。
-- **`updateBannerText` 签名守卫**：计数 / 候选数 / 两个开关 / 登录态 / 主题全没变就一个 DOM 都不碰。
-  并且先把 `document.cookie` 读完再写 DOM —— 反过来会强制一次同步样式重算（约 3.7us → 17us）。
+- 横幅的「查看」直接打开屏蔽记录。关闭已清条数后，横幅在本轮有屏蔽记录时显示。
+- **`updateBannerText` 签名守卫**检查计数、显示设置和主题。
+- 屏蔽记录按 UID 分组，每页最多 60 条评论。删除选择按 rpid 记录，拉黑选择按 UID 记录。切换稿件或排序会清空选择，提交前再次检查所选目标。
 - **横幅频繁被摘**：B站重建 `#feed` 会连横幅一起摘掉，所以有 `watchMount`（300ms × 50）和 `watchDog`（2 秒常驻）两条重挂路径。
 - 深色主题类必须加在 shadow 内部的 `.dfy-b` 上，加在宿主上选择器匹配不到。
 
@@ -209,7 +203,7 @@ sh tests/run-all.sh
 | `refactor15.js` | 分层约束（Pure 不碰 DOM/storage、无 console、版本号）+ 各层联通 |
 | `jobflow.js` | 任务完整生命周期 |
 | `edge.js` | 脏账本、脏配置、写盘失败、畸形数据 |
-| `tabs.js` `banner2.js` `banneracts.js` `remount.js` | 页签、横幅显隐、右侧开关、重挂 |
+| `tabs.js` `banner2.js` `remount.js` | 页签、横幅显隐、重挂 |
 | `hooks.js` `persist.js` `retry.js` `countcap.js` `caps.js` | 钩子、账本持久化、重试、上限 |
 
 `tests/probe.js` 注入到 IIFE 尾部，把内部函数挂到 `W.__t`，用例直接调真函数。新增用例需要新内部函数时在这里加一行。

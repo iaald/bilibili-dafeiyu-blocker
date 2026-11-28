@@ -100,7 +100,7 @@
     var VALID_SUB  = { only: 1, whole: 1, none: 1 };
 
     var DEFAULT_CONFIG = {
-      tier: 'standard', sub: 'only', showCount: true, showActs: false, words: [], names: []
+      tier: 'standard', sub: 'only', showCount: true, words: [], names: []
     };
 
     function hasOwn(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
@@ -196,7 +196,7 @@
     var RE_BRAND = buildWordsRe(['大肥鱼', '肥鱼', '鲸鱼', '大肥鲸', '鲸鱼娘', '本鲸', '本鱼', '本肥鱼', '主人']);
     var RE_CHAR  = buildWordsRe(['鱼', '鲸']);   /* 杀戮档：单字 */
 
-    /* 「回复 @xxx :」——B站自动拼的引用前缀，判 @ 之前要剥掉 */
+    /* 「回复 @xxx :」——训练采集时剥离 B 站自动拼上的引用前缀 */
     var RE_QUOTE = /^回复\s*@[\s\S]{0,40}?\s*[:：]\s*/;
 
     /*
@@ -206,13 +206,6 @@
      */
     var RE_KILLP = /[：；「」]|[\u2014\u2015\u2500]|--/;
 
-    /*
-     * 有没有真的 @ 到人。
-     * 原来只判 indexOf('@') !== -1，连「QQ 邮箱」「@所有人」这种正文里的
-     * 裸 @ 也算命中 —— 标准档下就是一条误删。
-     */
-    var RE_AT = /(?:^|[^\w.+-])@[\w\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af-]/;
-
     /* ---------- 判定内核 ---------- */
 
     function textOf(r) {
@@ -220,21 +213,13 @@
       return c && typeof c.message === 'string' ? c.message : '';
     }
 
-    /* 剥掉「回复 @xxx :」前缀。@ 只看剥完的正文，关键词看完整原文 */
+    /* 训练采集时剥掉 B 站自动拼上的「回复 @xxx :」引用前缀。 */
     function stripQuotePrefix(full) {
       if (full.charCodeAt(0) === 0x56DE /* 回 */ && full.charCodeAt(1) === 0x590D /* 复 */) {
         var q = RE_QUOTE.exec(full);
         if (q) return full.slice(q[0].length);
       }
       return full;
-    }
-
-    /*
-     * 先走 indexOf 的快速路径：绝大多数评论压根没有 @，
-     * 没必要为它们跑一遍正则（这是每条评论都要过的热路径）。
-     */
-    function hasAt(body) {
-      return body.indexOf('@') !== -1 && RE_AT.test(body);
     }
 
     /*
@@ -245,14 +230,12 @@
      *
      * 优先级从上到下，命中即返回：
      *   0 自定义用户名 / 账号名含「肥鱼」（只看名字，不参与档位取舍）
-     *   1 自定义屏蔽词（所有档位）      2 只屏蔽 @ 档到此为止
-     *   3 品牌词                        4 小杯档到此为止
-     *   5 @ 到人                        6 标准档到此为止
-     *   7 单字鱼 / 鲸                   8 全角标点 / 破折号 / 直角引号
+     *   1 自定义屏蔽词（所有档位）      2 仅自定义档到此为止
+     *   3 品牌词                        4 小杯 / 标准档到此为止
+     *   5 单字鱼 / 鲸                   6 全角标点 / 破折号 / 直角引号
      */
     function isBlocked(r, ctx) {
       var full = textOf(r);
-      var body = stripQuotePrefix(full);
       var m;
 
       /* 账号名判定：自定义用户名 + 内置「肥鱼」。只看名字，不参与档位取舍 */
@@ -266,11 +249,11 @@
       /* 自定义屏蔽词：所有档位都生效 */
       if (ctx.custom && ctx.custom.test(full)) return true;
 
-      if (ctx.tier === 'atonly') return hasAt(body);
+      /* 旧配置值 atonly 保留，表示只应用上面的自定义规则。 */
+      if (ctx.tier === 'atonly') return false;
 
       if (RE_BRAND.test(full)) return true;
       if (ctx.tier === 'cup') return false;
-      if (hasAt(body)) return true;
       if (ctx.tier === 'standard') return false;
       if (RE_CHAR.test(full)) return true;
       return RE_KILLP.test(full);
@@ -402,13 +385,12 @@
      */
     function normalizeConfig(o) {
       var cfg = { tier: DEFAULT_CONFIG.tier, sub: DEFAULT_CONFIG.sub,
-                  showCount: DEFAULT_CONFIG.showCount, showActs: DEFAULT_CONFIG.showActs,
+                  showCount: DEFAULT_CONFIG.showCount,
                   words: [], names: [] };
       if (!o || typeof o !== 'object') return cfg;
       if (typeof o.tier === 'string' && hasOwn(VALID_TIER, o.tier)) cfg.tier = o.tier;
       if (typeof o.sub === 'string' && hasOwn(VALID_SUB, o.sub)) cfg.sub = o.sub;
       if (typeof o.showCount === 'boolean') cfg.showCount = o.showCount;
-      if (typeof o.showActs === 'boolean') cfg.showActs = o.showActs;
       if (Array.isArray(o.words) && o.words.length) cfg.words = cleanWords(o.words, LIMITS.words);
       if (Array.isArray(o.names) && o.names.length) cfg.names = cleanWords(o.names, LIMITS.names);
       return cfg;
@@ -495,8 +477,9 @@
         type: (r.type != null ? '' + r.type : ''),
         mid: (r.mid != null ? '' + r.mid : (r.member && r.member.mid != null ? '' + r.member.mid : '')),
         name: (r.member && (r.member.uname || r.member.name)) || '',
-        text: textOf(r),  /* 留原文：切换档位 / 改屏蔽词时要对已加载的评论重新判定 */
-        hit: false,       /* 命中档位规则 */
+        text: textOf(r),
+        root: '',
+        hidden: 0,        /* 1 = 单独屏蔽，2 = 随整楼隐藏 */
         pinned: false     /* 置顶评论，写操作一律跳过 */
       };
     }
@@ -549,7 +532,6 @@
       expandWord: expandWord,
       buildWordsRe: buildWordsRe,
       textOf: textOf,
-      hasAt: hasAt,
       isBlocked: isBlocked,
       normalizeUrl: normalizeUrl,
       apiKind: apiKind,
@@ -576,7 +558,7 @@
    *
    * 可变状态全部收拢到下面 6 个对象里，外加一个存储适配器：
    *   Store    storage 读写（全脚本只有这一处 try/catch 包着 storage）
-   *   Config   配置（tier / sub / showCount / showActs / words）
+   *   Config   配置（tier / sub / showCount / words / names）
    *   Pool     评论池 + 环形游标 + 失效版本号
    *   Page     当前稿件上下文：oid / UP 主 mid / 置顶 rpid 集合
    *   Ledger   本地账本（拉黑表 m / 删除表 r）
@@ -639,7 +621,6 @@
       if (patch.tier !== undefined) cfg.tier = patch.tier;
       if (patch.sub !== undefined) cfg.sub = patch.sub;
       if (patch.showCount !== undefined) cfg.showCount = patch.showCount;
-      if (patch.showActs !== undefined) cfg.showActs = patch.showActs;
       if (patch.words !== undefined) cfg.words = patch.words;
       if (patch.names !== undefined) cfg.names = patch.names;
       return cfg;
@@ -672,7 +653,6 @@
       if (back.tier !== cfg.tier) return { ok: false, msg: '保存失败，档位没有存住' };
       if (back.sub !== cfg.sub) return { ok: false, msg: '保存失败，楼中楼设置没有存住' };
       if ((back.showCount ? 1 : 0) !== (cfg.showCount ? 1 : 0)) return { ok: false, msg: '保存失败，开关没有存住' };
-      if ((back.showActs ? 1 : 0) !== (cfg.showActs ? 1 : 0)) return { ok: false, msg: '保存失败，按钮开关没有存住' };
 
       var bad = compareList(back.words, cfg.words, '屏蔽词');
       if (bad) return bad;
@@ -688,7 +668,6 @@
       tier: function () { return cfg.tier; },
       sub: function () { return cfg.sub; },
       showCount: function () { return cfg.showCount; },
-      showActs: function () { return cfg.showActs; },
       words: function () { return cfg.words; },
       names: function () { return cfg.names; },
       /* 内部对象只读视图。测试用例直接改它来模拟「用户点了某个档位」，
@@ -709,10 +688,7 @@
     var head = 0;                     /* 环形游标：池满后覆盖最旧的槽位，避免 shift 的 O(n) 搬移 */
 
     /*
-     * 唯一的失效版本号。凡是池子内容、命中标记、删除账本、自己 mid 有变化，都走 bump()。
-     * 原来用「length + hitVer」两个键，而且 hitVer++ 散在 8 处手写，
-     * 改档位 / 改屏蔽词这几条路径全漏了，表现就是横幅上的「删除 N」一动不动。
-     * 现在只要没人忘，缓存就永远是对的 —— 而忘的代价从「数字过期」变成「多算一次」。
+     * 评论池、屏蔽标记、账本或登录信息变化时，通过 bump() 让记录页更新。
      */
     var ver = 0;
 
@@ -731,7 +707,7 @@
      * 记一条。返回池子里的条目（已存在则返回已有的那条），rpid 非法返回 null。
      * 只记录、不发请求：候选集永远等于用户眼前这一份数据。
      */
-    function add(r) {
+    function add(r, root) {
       if (!r) return null;
       var id = Pure.validRpid(r.rpid);
       if (!id) return null;
@@ -739,6 +715,7 @@
 
       /* 先建对象，再决定放哪儿：池满分支也要用到 item，顺序反了会写进 undefined */
       var item = Pure.makePoolItem(r);
+      item.root = root == null ? '' : '' + root;
 
       /*
        * 池子满时不能直接丢弃新评论：长评论区滚动超过 POOL_CAP 条后，
@@ -768,11 +745,18 @@
       return seen['' + rpid] || null;
     }
 
-    /* 标命中。只有真翻转了才 bump，否则一次首屏解析会白 bump 几百次 */
-    function markHit(rpid) {
-      var it = find(rpid);
-      if (it && !it.hit) { it.hit = true; bump(); return true; }
-      return false;
+    function markHidden(items, marks) {
+      var changed = false;
+      function mark(id, kind) {
+        var item = find(id);
+        if (!item || item.hidden) return;
+        item.hidden = kind;
+        changed = true;
+      }
+      items.forEach(function (entry) { mark(entry.id, 1); });
+      if (marks) marks.forEach(function (id) { mark(id, 2); });
+      if (changed) bump();
+      return changed;
     }
 
     /* 标置顶。置顶评论写操作一律跳过。 */
@@ -782,26 +766,13 @@
       return false;
     }
 
-    /* 对已加载的评论重跑一遍判定。judge(item) 返回新的 hit 值。 */
-    function rejudge(judge) {
-      var i, it;
-      for (i = 0; i < items.length; i++) {
-        it = items[i];
-        /* 置顶评论本来就写操作一律跳过，命中标记保持原样即可 */
-        if (it.pinned) continue;
-        it.hit = judge(it);
-      }
-      bump();
-    }
-
     return {
       add: add,
       find: find,
       reset: reset,
       bump: bump,
-      markHit: markHit,
+      markHidden: markHidden,
       markPinned: markPinned,
-      rejudge: rejudge,
       items: function () { return items; },
       length: function () { return items.length; },
       head: function () { return head; },
@@ -1129,7 +1100,7 @@
         it = items[k];
         /* id 为 0 / 空 时当作「不去重」，否则多个无效 id 会共用一个键，互相吞掉 */
         id = it.id;
-        if (id != null && id !== 0 && id !== '0' && id !== '') track(id);
+        if (id != null && id !== 0 && id !== '0' && id !== '' && !track(id)) continue;
         if (it.r) { stat.r += it.r; changed = true; }
         if (it.s) { stat.s += it.s; changed = true; }
       }
@@ -1266,19 +1237,6 @@
       return Pure.isBlocked(r, ctxFor(tier || Config.tier()));
     }
 
-    /* 池子条目 -> 是否命中。rejudge 用这个，避免为每条重建原始对象。 */
-    function checkItem(it) {
-      /*
-       * 这里刻意保留「每条造一个临时对象」的写法。
-       * 试过复用一个壳子对象再逐字段赋值，实测反而慢 25%
-       * （V8 对这种短命字面量有标量替换，复用对象反倒要写真实内存）。
-       */
-      return Pure.isBlocked(
-        { mid: it.mid, member: { uname: it.name }, content: { message: it.text } },
-        ctxFor(Config.tier())
-      );
-    }
-
     /*
      * 有词但正则没构造出来（极端情况）：退回逐词比对，保证功能不丢。
      * 这条路径只在 buildWordsRe 抛异常时才会被走到。
@@ -1305,7 +1263,6 @@
       re: re,
       invalidate: invalidate,
       check: check,
-      checkItem: checkItem,
       hitCustomWord: hitCustomWord,
       /* 测试注入口：强制下一次重建词正则 */
       __setCache: function (v) { cache = v; }
@@ -1350,15 +1307,15 @@
       var i, p;
 
       /* 池子不关心 sub 设置，先把见过的都记下来 */
-      for (i = 0; i < list.length; i++) Pool.add(list[i]);
+      for (i = 0; i < list.length; i++) {
+        Pool.add(list[i], (data.root && data.root.rpid) || (list[i] && list[i].root));
+      }
       if (sub === 'none') return null;
 
       var items = [], kept = [];
       for (i = 0; i < list.length; i++) {
         if (Judge.check(list[i], tier)) {
           items.push({ id: list[i] && list[i].rpid, r: 0, s: 1 });
-          /* 必须回写到池子，否则「只在楼中楼里出现」的评论永远进不了删除 / 拉黑候选 */
-          Pool.markHit(list[i] && list[i].rpid);
           continue;
         }
         kept.push(list[i]);
@@ -1402,7 +1359,7 @@
         c = roots[i];
         Pool.add(c);
         if (c && c.replies && c.replies.length) {
-          for (j = 0; j < c.replies.length; j++) Pool.add(c.replies[j]);
+          for (j = 0; j < c.replies.length; j++) Pool.add(c.replies[j], c.rpid);
         }
 
         if (c && Page.isPinned(c.rpid)) {
@@ -1412,7 +1369,6 @@
         }
 
         var rootHit = Judge.check(c, tier);
-        if (rootHit) Pool.markHit(c && c.rpid);
 
         kids = (c && c.replies) || [];
         var hasKids = kids.length > 0;
@@ -1434,18 +1390,12 @@
         for (j = 0; j < kids.length; j++) {
           if (Judge.check(kids[j], tier)) {
             hitKids.push(j);
-            Pool.markHit(kids[j].rpid);
           }
         }
         hit = hitKids.length;
         if (!hit) { kept.push(c); continue; }
 
         if (sub === 'whole') {
-          /*
-           * 整楼删除时主楼也已经被藏起来了，必须一并标 hit。
-           * 否则候选集里只有楼中楼、没有主楼：删完刷新，主楼又活了。
-           */
-          Pool.markHit(c && c.rpid);
           items.push({ id: c && c.rpid, r: 1, s: Math.max((c && c.rcount) || 0, kids.length) });
           for (j = 0; j < kids.length; j++) {
             if (kids[j] && kids[j].rpid != null) marks.push('' + kids[j].rpid);
@@ -1524,8 +1474,9 @@
      * r: { items, marks }，由 Filter 产出。
      */
     function settle(r) {
+      var changed = Pool.markHidden(r.items, r.marks);
       Counter.mark(r.marks);
-      if (!Counter.add(r.items)) return false;
+      if (!Counter.add(r.items) && !changed) return false;
       if (onChanged) onChanged();
       if (onNeedMount) onNeedMount();
       return true;
@@ -1537,93 +1488,46 @@
   /* ---------- 候选集 ---------- */
 
   var Candidates = (function () {
-    /*
-     * 范围只有两种，都建立在「页面已加载的评论」之上：
-     *   命中  = 被档位规则判为要屏蔽的（用户本来也看不见它们）
-     *   全部  = 当前已加载的全部评论
-     * 置顶评论永远不进候选集，和自己有关的也跳过。
-     */
-    function forDelete() {
-      var out = [], list = Pool.items(), i, it, self = Me.mid(), ready = Me.ready();
-      for (i = 0; i < list.length; i++) {
-        it = list[i];
-        if (it.pinned) continue;
-        if (!it.mid) continue;
-        /*
-         * 自己的 mid 还没拿到时不能放行：否则「自己的评论」会被当成可删目标，
-         * 而删自己的评论接口是成功返回的，等于静默删了自己的楼。
-         * 拿不到就一律排除，宁可少删，也不误删。
-         */
-        if (!ready) continue;
-        if (it.mid === self) continue;
-        if (!it.hit) continue;
-        /* 已删过的排除：删完一批按钮数字要跟着减，否则用户会再点一次白烧风控额度 */
-        if (Ledger.isDeleted(it.rpid)) continue;
-        out.push(it);
-      }
-      return out;
+    function eligible(item) {
+      return item && item.hidden && !item.pinned && item.mid && item.mid !== '0' &&
+        Me.ready() && item.mid !== Me.mid();
     }
 
-    /* 拉黑候选：去重到人。同一个人刷了一屏也只算一次 */
-    function forBlock() {
-      var out = [], seen = new Set();
-      var list = Pool.items(), i, it;
-      var self = Me.mid(), ready = Me.ready(), upper = Page.upper();
-      /*
-       * 用 Set 而不是 Object.create(null) 当去重表：
-       * mid 是 1.5e9 量级的数字字符串，V8 会把这类键归一化成数组索引，
-       * 落进字典元素存储，实测比 Set 慢 2.2 倍（0.118ms -> 0.054ms @ pool=5000）。
-       */
-      for (i = 0; i < list.length; i++) {
-        it = list[i];
-        if (!it.hit) continue;
-        if (!it.mid || !ready) continue;
-        if (it.mid === self || it.mid === upper) continue;
-        if (seen.has(it.mid)) continue;
-        seen.add(it.mid);
-        if (Ledger.hasMid(it.mid)) continue;
-        out.push(it);
-      }
-      return out;
+    function canDelete(item) {
+      return !!(eligible(item) && item.oid && item.type && !Ledger.isDeleted(item.rpid));
     }
 
-    /*
-     * 候选数缓存。版本号没变就直接复用上一次的结果，
-     * 这是横幅每次刷新都要读的两个数字，热路径上不能重复扫 2 万条。
-     */
-    var cache = { ver: -1, d: 0, b: 0 };
-
-    function refresh() {
-      var v = Pool.ver();
-      if (cache.ver === v) return cache;
-      cache.ver = v;
-      cache.d = forDelete().length;
-      cache.b = forBlock().length;
-      return cache;
+    function canBlock(item) {
+      return !!(eligible(item) && item.mid !== Page.upper() && !Ledger.hasMid(item.mid));
     }
 
-    function resetCache() { cache.ver = -1; }
-
-    function anyHit() {
-      var c = refresh();
-      return !!(c.d || c.b);
+    function review() {
+      var byUser = new Map(), groups = [], count = 0;
+      Pool.items().forEach(function (item) {
+        if (!item.hidden || item.pinned) return;
+        var mid = item.mid === '0' ? '' : item.mid;
+        var group = mid && byUser.get(mid);
+        if (!group) {
+          group = { mid: mid, name: item.name, items: [], blockTarget: null };
+          groups.push(group);
+          if (mid) byUser.set(mid, group);
+        }
+        if (!group.name) group.name = item.name;
+        group.items.push(item);
+        if (!group.blockTarget && canBlock(item)) group.blockTarget = item;
+        count++;
+      });
+      return { groups: groups, count: count };
     }
 
-    return {
-      forDelete: forDelete,
-      forBlock: forBlock,
-      refresh: refresh,
-      resetCache: resetCache,
-      anyHit: anyHit
-    };
+    return { canDelete: canDelete, canBlock: canBlock, review: review };
   })();
 
   /* ---------- 设置变更 ---------- */
 
   /*
    * 改档位 / 改楼中楼 / 改屏蔽词之后统一走这里：
-   *   重新判定已加载的评论 -> 计数清零 -> 落盘 -> 让候选缓存失效 -> 重画
-   * 原来这段在三个 onclick 里各抄了一遍，漏一处就会出现「切了档位但数字不动」。
+   * 新规则应用于随后加载的评论，已屏蔽记录保留本轮实际过滤的结果。
    */
   var Settings = (function () {
     var onChange = null;   /* L5 注入：设置变了重画横幅 */
@@ -1637,18 +1541,13 @@
     }
 
     function apply() {
-      /* 命中规则变了，已加载的评论要重新判定，否则按钮数字停在旧值 */
-      Counter.reset();
-      Pool.rejudge(Judge.checkItem);
       Config.save();
-      Pool.bump();
       if (onChange) onChange();
     }
 
     function setTier(tier) { Config.set({ tier: tier }); apply(); }
     function setSub(sub) { Config.set({ sub: sub }); apply(); }
     function setShowCount(v) { Config.set({ showCount: !!v }); Config.save(); if (onChange) onChange(); }
-    function setShowActs(v) { Config.set({ showActs: !!v }); Config.save(); if (onChange) onChange(); }
 
     /* 加 / 删自定义词。返回 { ok, word? , msg? } */
     function addWord(raw) {
@@ -1691,7 +1590,6 @@
       setTier: setTier,
       setSub: setSub,
       setShowCount: setShowCount,
-      setShowActs: setShowActs,
       addWord: addWord,
       removeWord: removeWord,
       addName: addName,
@@ -1880,7 +1778,7 @@
       if (j.errs.length < Pure.LIMITS.errs) j.errs.push({ msg: msg, who: who || '' });
     }
 
-    function start(kind, targets, gen) {
+    function start(kind, targets, gen, delay) {
       if (current && current.running) return current;
       /* 顺手把 mid -> 用户名 存下来，拉黑成功后写进账本，黑名单页才有人名可显示 */
       var nameOf = Object.create(null), n;
@@ -1899,13 +1797,13 @@
         done: 0, ok: 0, fail: 0,
         running: true,
         stop: false,
-        note: '',        /* 当前提示（限流、错误原因） */
+        note: delay ? '即将开始删除…' : '',
         err: '',         /* 异常中断的原因 */
         errs: [],        /* 失败明细 */
         nameOf: nameOf
       };
       ping();
-      pump(current);
+      pump(current, delay);
       return current;
     }
 
@@ -1941,8 +1839,16 @@
       if (onEnd) { try { onEnd(j); } catch (e) {} }
     }
 
-    async function pump(j) {
+    async function pump(j, delay) {
       try {
+        if (delay) {
+          var url = W.location.href;
+          await Net.sleep(delay);
+          if (url !== W.location.href) {
+            j.note = '页面已切换，任务中断';
+            return;
+          }
+        }
         await run(j);
       } catch (e) {
         /* 任何没预料到的异常都不能让任务挂死 */
@@ -2283,47 +2189,63 @@
    * L4  界面层
    *
    * 三块 Shadow DOM，互不影响：
-   *   ui.host     右上角浮层  主面板，「屏蔽设置」/「删除 / 拉黑」两个页签原地切换
+   *   ui.host     右上角浮层  主面板，包含屏蔽设置和屏蔽记录
    *   ui.subHost  同上        二级页：自定义屏蔽词
-   *   ui.bHost    评论区顶部   横幅，「已清 N 条」+ 右侧一串
+   *   ui.bHost    评论区顶部   横幅，「已清 N 条」和「查看」
    *
    * 这一层只读状态层 / 服务层的查询函数（Pool.length() / Counter.state() /
-   * Candidates.refresh() / Config.tier() ...），写一律走它们的 set / mark 接口。
+   * Candidates.review() / Config.tier() ...），写一律走它们的 set / mark 接口。
    * 反过来，状态层和服务层不认识任何 DOM 节点 —— 这是本次重构切得最干净的一条边界。
    *
    * 界面自己的可变状态集中在一个 UIState 对象里（见下），
-   * 不再散着 host / panel / bHost / bBar / bDel / bBlk / tab / actMode / rv ... 二十几个变量。
+   * 宿主节点、当前页面和记录页的选择都集中在 UIState。
    * ================================================================== */
 
   /* 主面板 / 二级页 / toast 的样式。只有一份，三个 shadow root 共用。 */
   var CSS = ":host{all:initial}\n*{box-sizing:border-box;margin:0;padding:0}\n\n/* 主题变量 */\n.t{\n  --bg:rgba(252,251,249,.94);--bd:rgba(0,0,0,.07);--tx:#1f1f23;--dim:#8b8b94;\n  --sh:0 20px 48px -18px rgba(0,0,0,.34),0 2px 6px -2px rgba(0,0,0,.06),inset 0 1px 0 rgba(255,255,255,.9);\n  --hv:rgba(0,0,0,.05);--tg:rgba(0,0,0,.1);--line:rgba(0,0,0,.07)\n}\n.t.dk{\n  --bg:rgba(38,38,44,.94);--bd:rgba(255,255,255,.1);--tx:#f0f0f4;--dim:#9a9aa6;\n  --sh:0 20px 48px -18px rgba(0,0,0,.8),0 2px 6px -2px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.07);\n  --hv:rgba(255,255,255,.09);--tg:rgba(255,255,255,.16);--line:rgba(255,255,255,.09)\n}\n\n/* 面板 */\n.p{position:fixed;top:78px;right:18px;z-index:2147483600;width:300px;\nmax-height:calc(100vh - 96px);display:flex;flex-direction:column;\npadding:20px 20px 14px;border-radius:20px;\nbackground:var(--bg);\nbackdrop-filter:blur(40px) saturate(180%);-webkit-backdrop-filter:blur(40px) saturate(180%);\nborder:1px solid var(--bd);box-shadow:var(--sh);\nfont-family:-apple-system,BlinkMacSystemFont,\"PingFang SC\",\"HarmonyOS Sans SC\",\"Microsoft YaHei\",sans-serif;\n-webkit-font-smoothing:antialiased;\ntransform-origin:top right;animation:pop .18s cubic-bezier(.2,.9,.3,1)}\n@keyframes pop{from{opacity:0;transform:scale(.93) translateY(-6px)}to{opacity:1;transform:none}}\n\n/* 关闭 */\n.x{position:absolute;top:13px;right:14px;width:26px;height:26px;\ndisplay:flex;align-items:center;justify-content:center;\nfont-size:19px;line-height:1;color:var(--dim);cursor:pointer;border-radius:8px;\ntransition:background .14s,color .14s;user-select:none}\n.x:hover{background:var(--hv);color:var(--tx)}\n\n/* 分组标题 */\n.g{font-size:11.5px;font-weight:600;color:var(--dim);letter-spacing:.1em;\npadding:16px 8px 7px}\n.g:first-of-type{padding-top:2px}\n\n/* 选项 */\n.o{font-size:16px;line-height:1.2;color:var(--tx);padding:12px 14px;border-radius:11px;cursor:pointer;\ntransition:background .14s,color .14s,transform .1s}\n.o:hover{background:var(--hv)}\n.o:active{transform:scale(.985)}\n.o.on{background:#fb7299;color:#fff;font-weight:600;\nbox-shadow:0 4px 14px -4px rgba(251,114,153,.7)}\n\n/* 开关行 */\n.s{display:flex;align-items:center;justify-content:space-between;\nfont-size:15px;color:var(--tx);\npadding:16px 8px 8px;margin-top:10px;border-top:1px solid var(--line)}\n.sw{width:42px;height:24px;border-radius:12px;background:var(--tg);position:relative;cursor:pointer;\ntransition:background .2s;flex:none}\n.sw.on{background:#fb7299}\n.sw:after{content:\"\";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;\nbackground:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25);transition:left .2s cubic-bezier(.3,1.2,.5,1)}\n.sw.on:after{left:21px}\n\n/* 评论区那行字 */\n.b{display:inline-block;padding:12px 22px;margin:6px 0 20px;border-radius:12px;\nfont-size:16px;line-height:1.4;letter-spacing:.01em;user-select:none;font-weight:600;\nfont-family:-apple-system,BlinkMacSystemFont,\"PingFang SC\",\"HarmonyOS Sans SC\",\"Microsoft YaHei\",sans-serif;\n-webkit-font-smoothing:antialiased;\ncolor:#59616d;background:rgba(0,0,0,.055);\nborder:1px solid rgba(0,0,0,.055)}\n\n/* 气泡：已加的屏蔽词 */\n/* 词多了要能滚，否则面板会顶穿屏幕、保存按钮点不到。\n   只有真的溢出时才加 .more 显示底部渐隐，短列表不加，免得把内容淡掉 */\n.ws{display:flex;flex-wrap:wrap;gap:7px;padding:2px 6px 10px;min-height:8px;\nmax-height:min(46vh,340px);overflow-y:auto;overscroll-behavior:contain}\n.ws:empty{display:none}\n.ws.more{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 18px),transparent 100%);\nmask-image:linear-gradient(to bottom,#000 calc(100% - 18px),transparent 100%)}\n/* 滚动条做得轻一点，别抢视觉 */\n.ws::-webkit-scrollbar{width:6px}\n.ws::-webkit-scrollbar-thumb{background:rgba(0,0,0,.16);border-radius:3px}\n.ws::-webkit-scrollbar-thumb:hover{background:rgba(0,0,0,.28)}\n.ws::-webkit-scrollbar-track{background:transparent}\n.dk .ws::-webkit-scrollbar-thumb{background:rgba(255,255,255,.2)}\n.dk .ws::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.34)}\n.w{display:inline-flex;align-items:center;gap:5px;\nmax-width:100%;padding:6px 6px 6px 11px;border-radius:9px;\nfont-size:13.5px;line-height:1.25;color:var(--tx);\nbackground:rgba(251,114,153,.12);\nborder:1px solid rgba(251,114,153,.3);\nword-break:break-all;animation:tin .16s cubic-bezier(.2,.9,.3,1)}\n@keyframes tin{from{opacity:0;transform:scale(.88)}to{opacity:1;transform:none}}\n.w span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.w i{flex:none;width:17px;height:17px;display:flex;align-items:center;justify-content:center;\nfont-style:normal;font-size:13px;line-height:1;border-radius:5px;cursor:pointer;\ncolor:#fb7299;opacity:.75;transition:background .14s,opacity .14s}\n.w i:hover{background:rgba(251,114,153,.2);opacity:1}\n.w.dk{background:rgba(251,114,153,.16);border-color:rgba(251,114,153,.34)}\n\n/* 输入行：输入框 + 确定 */\n.r{display:flex;gap:8px;padding:2px 6px 4px}\n.in{flex:1;min-width:0;height:38px;padding:0 12px;border-radius:10px;\nfont-size:14.5px;font-family:inherit;color:var(--tx);\nbackground:var(--hv);border:1px solid var(--bd);outline:none;\ntransition:border-color .14s,background .14s}\n.in::placeholder{color:var(--dim)}\n.in:focus{border-color:rgba(251,114,153,.55);background:var(--tg)}\n.btn{flex:none;height:38px;padding:0 15px;border-radius:10px;\nfont-size:14.5px;font-weight:600;line-height:38px;cursor:pointer;\ncolor:var(--tx);background:var(--hv);border:1px solid var(--bd);\ntransition:background .14s,opacity .14s,transform .1s}\n.btn:hover{background:var(--tg)}\n.btn:active{transform:scale(.97)}\n.btn.pri{color:#fff;background:#fb7299;border-color:#fb7299;\nbox-shadow:0 4px 14px -6px rgba(251,114,153,.8)}\n.btn.pri:hover{background:#fa5c8b}\n\n\n/* 内容区：两页共用，内容长了自己滚；页签和底部按钮固定 */\n.p>.bd{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-right:2px}\n.p>.bd::-webkit-scrollbar{width:6px}\n.p>.bd::-webkit-scrollbar-thumb{background:rgba(0,0,0,.16);border-radius:3px}\n.dk .p>.bd::-webkit-scrollbar-thumb{background:rgba(255,255,255,.2)}\n.p>.nav,.p>.f,.p>.x{flex:none}\n\n/* 底部操作区 */\n.f{display:flex;justify-content:flex-end;gap:8px;\npadding:14px 6px 2px;margin-top:8px;border-top:1px solid var(--line)}\n\n\n.tip{font-size:12px;line-height:1.5;color:var(--dim);padding:8px 6px 0}\n\n/* 保存成功提示：贴在面板上方出现，位置由 JS 算 */\n.toast{position:fixed;z-index:2147483647;padding:11px 22px;border-radius:12px;\nmax-width:min(360px,80vw);\nfont-size:14.5px;font-weight:600;line-height:1.35;\nbackground:rgba(38,38,44,.94);color:#fff;\nborder:1px solid rgba(255,255,255,.14);\nbox-shadow:0 16px 40px -14px rgba(0,0,0,.6);\nopacity:0;pointer-events:none;\ntransform:translateY(6px);\ntransition:opacity .2s ease,transform .2s cubic-bezier(.2,.9,.3,1)}\n.toast.on{opacity:1;transform:translateY(0)}\n.toast.dk{background:rgba(252,251,249,.96);color:#1f1f23;\nborder:1px solid rgba(0,0,0,.08)}\n/* ===== 1.4 新增：导航 / 操作页 / 风险提示 ===== */\n\n/* 顶部导航：两个页签 */\n.nav{display:flex;gap:6px;padding:0 2px 6px}\n.nv{flex:1;text-align:center;font-size:13.5px;padding:8px 0;border-radius:9px;\ncursor:pointer;color:var(--dim);transition:background .14s,color .14s;user-select:none}\n.nv:hover{background:var(--hv)}\n.nv.on{background:var(--hv);color:var(--tx);font-weight:600}\n\n/* 操作页里的条目：标题 + 一句说明 */\n.op{padding:11px 12px;border-radius:11px;cursor:pointer;\ntransition:background .14s,transform .1s}\n.op:hover{background:var(--hv)}\n.op:active{transform:scale(.99)}\n.op.off{opacity:.45;cursor:default}\n.op.off:hover{background:transparent}\n.op .t1{font-size:15px;line-height:1.3;color:var(--tx);display:flex;\nalign-items:center;justify-content:space-between;gap:8px}\n.op .t2{font-size:12px;line-height:1.5;color:var(--dim);margin-top:4px}\n.op .cnt{font-size:12px;font-weight:600;color:#fb7299;background:rgba(251,114,153,.13);\npadding:2px 8px;border-radius:20px;flex:none}\n\n/* 危险条目：删除 / 拉黑 */\n.op.dg .t1{color:#e0324f}\n.t.dk .op.dg .t1{color:#ff7b8f}\n\n/* 关键词误判警告：操作页顶部那一块，比 risk 更醒目 */\n.warn{font-size:12px;line-height:1.6;font-weight:700;color:#fff;\nbackground:#e0324f;border-radius:10px;padding:12px 14px;margin:2px 2px 8px}\n.t.dk .warn{background:#c72a44;color:#fff}\n\n/* 风险提示块 */\n.risk{font-size:12px;line-height:1.6;color:#c2334d;\nbackground:rgba(251,114,153,.09);border:1px solid rgba(251,114,153,.22);\nborder-radius:10px;padding:9px 11px;margin:4px 2px 0}\n.t.dk .risk{color:#ff8fa0;background:rgba(251,114,153,.13);border-color:rgba(251,114,153,.3)}\n.risk b{font-weight:600}\n\n/* 进度 */\n.pg{height:6px;border-radius:3px;background:var(--tg);overflow:hidden;margin:10px 2px 6px}\n.pg i{display:block;height:100%;width:0;background:#fb7299;border-radius:3px;\ntransition:width .25s ease}\n.pgn{font-size:12px;color:var(--dim);padding:0 2px;display:flex;\njustify-content:space-between;gap:8px}\n.pgn b{color:var(--tx);font-weight:600}\n\n/* 小号列表（黑名单） */\n.sc{padding:2px 2px 0}\n.sc::-webkit-scrollbar{width:6px}\n.sc::-webkit-scrollbar-thumb{background:rgba(0,0,0,.16);border-radius:3px}\n.dk .sc::-webkit-scrollbar-thumb{background:rgba(255,255,255,.2)}\n.li{display:flex;align-items:center;justify-content:space-between;gap:10px;\nfont-size:13px;color:var(--tx);padding:8px 8px;border-radius:8px}\n.li:hover{background:var(--hv)}\n.li .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.li .mid{font-size:11px;color:var(--dim);flex:none;font-variant-numeric:tabular-nums}\n\n/* 空状态 */\n.empty{font-size:12.5px;color:var(--dim);text-align:center;padding:20px 8px;line-height:1.6}\n\n/* 危险确认：主按钮换成红 */\n.btn.dg{color:#fff;background:#e0324f;border-color:#e0324f;\nbox-shadow:0 4px 14px -6px rgba(224,50,79,.8)}\n.btn.dg:hover{background:#c72a44}\n.btn.gh{background:transparent}\n\n/* 两按钮并排 */\n.f2{display:flex;gap:8px;padding:14px 2px 2px;margin-top:8px;border-top:1px solid var(--line)}\n.f2 .btn{flex:1;text-align:center;padding:0}\n";
 
-  /* 评论区顶部横幅的样式。它挂在 B站自己的 shadow 里，所以单独一份、全部 dfy- 前缀。 */
+  var REVIEW_CSS =
+    '.p.review{width:min(480px,calc(100vw - 36px))}' +
+    '.p>[hidden]{display:none}' +
+    '.p>.nav{padding-right:27px}' +
+    '.review .btn{font-family:inherit}' +
+    '.review .btn:disabled{opacity:.45;cursor:default;pointer-events:none}' +
+    '.review-list{list-style:none;padding:0 2px}' +
+    '.review-title{font-size:18px;color:var(--tx);padding:6px 4px 8px}' +
+    '.review-group{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:8px 0}' +
+    '.review-author,.review-item{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;color:var(--tx)}' +
+    '.review-author{align-items:center;justify-content:space-between;background:var(--hv)}' +
+    '.review-name{min-width:0;font-size:14px;font-weight:600;overflow-wrap:anywhere}' +
+    '.review-meta{display:block;font-size:12px;line-height:1.5;color:var(--dim);font-weight:400}' +
+    '.review-choice{display:flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}' +
+    '.review input[type=checkbox]{flex:none;width:15px;height:15px;margin-top:2px;accent-color:#fb7299}' +
+    '.review-entries{list-style:none}' +
+    '.review-entries li+li{border-top:1px solid var(--line)}' +
+    '.review-item label{min-width:0}' +
+    '.review-text{display:block;font-size:14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}' +
+    '.review-pages{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 2px}' +
+    '.review-pages .btn{height:30px;line-height:28px;font-size:12px;padding:0 8px}' +
+    '.review-footer{justify-content:stretch;flex-wrap:wrap;padding-inline:2px}' +
+    '.review-footer .btn{flex:1;line-height:normal}';
+
+  /* 评论区顶部横幅在独立的 Shadow DOM 中。 */
   var INJ_CSS =
-    '.dfy-b{display:flex;align-items:center;justify-content:flex-start;gap:10px;' +
+    ':host{all:initial}*{box-sizing:border-box}' +
+    '.dfy-b{display:flex;align-items:center;gap:10px;' +
       'padding:10px 2px;margin:4px 0 14px;border-bottom:1px solid rgba(0,0,0,.06)}' +
     '.dfy-b .dfy-n{font-size:15px;line-height:1.4;color:#59616d;font-weight:600;' +
       'font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC",' +
       '"Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}' +
-    '.dfy-b .dfy-w{font-size:12px;line-height:1.3;color:#c2334d;font-weight:600;' +
-      'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:0 1 auto}' +
-    '.dfy-b.dfy-dk .dfy-w{color:#ff8fa0}' +
-    '.dfy-b .dfy-a{display:flex;gap:8px;flex:none}' +
     '.dfy-b .dfy-btn{font-size:13px;font-weight:600;line-height:1;padding:9px 13px;' +
       'border-radius:9px;cursor:pointer;border:1px solid rgba(0,0,0,.09);' +
       'background:rgba(0,0,0,.04);color:#59616d;user-select:none;white-space:nowrap;' +
       'font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;' +
       'transition:background .14s,color .14s}' +
     '.dfy-b .dfy-btn:hover{background:rgba(0,0,0,.08);color:#1f1f23}' +
-    '.dfy-b .dfy-btn.dfy-dg{color:#e0324f;border-color:rgba(224,50,79,.32);background:rgba(224,50,79,.07)}' +
-    '.dfy-b .dfy-btn.dfy-dg:hover{background:rgba(224,50,79,.15)}' +
-    '.dfy-b .dfy-btn[data-off]{opacity:.4;cursor:default;pointer-events:none}' +
     '.dfy-b.dfy-dk .dfy-n{color:#a8b0ba}' +
     '.dfy-b.dfy-dk{border-bottom-color:rgba(255,255,255,.09)}' +
     '.dfy-b.dfy-dk .dfy-btn{color:#c9cfd6;border-color:rgba(255,255,255,.14);background:rgba(255,255,255,.07)}' +
     '.dfy-b.dfy-dk .dfy-btn:hover{background:rgba(255,255,255,.13);color:#fff}' +
-    '.dfy-b.dfy-dk .dfy-btn.dfy-dg{color:#ff8fa0;border-color:rgba(255,143,160,.34);' +
-      'background:rgba(255,143,160,.1)}' +
     '@media (max-width:640px){.dfy-b .dfy-n{font-size:14px}.dfy-b .dfy-btn{padding:8px 10px;font-size:12px}}';
 
   /* ---------- 界面状态：所有 DOM 引用和「当前画到哪一页」都收在这里 ---------- */
@@ -2331,15 +2253,17 @@
   var UIState = {
     /* 三块宿主的节点引用，建过才有 */
     host: null, panel: null, bodyEl: null, navEl: null, swEl: null,
+    settingsFoot: null, reviewFoot: null,
     subHost: null, subPanel: null, listEl: null, inputEl: null,
     nameListEl: null, nameInputEl: null,
     toastHost: null, toastEl: null, toastTimer: 0,
-    bHost: null, bBar: null, bDel: null, bBlk: null, bName: null, bWarn: null, bActs: null,
-    /* 「删除 / 拉黑」页 */
-    tab: 'set',          /* 'set' 屏蔽设置 | 'act' 删除 / 拉黑 */
-    actMode: 'confirm',  /* confirm / running / done / danger / list */
+    bHost: null, bBar: null, bName: null,
+    tab: 'set',          /* 'set' 屏蔽设置 | 'act' 屏蔽记录 */
+    actMode: 'review',   /* review / running / done / danger / list */
     actKind: '',         /* 'del' | 'block' */
     actTargets: [],
+    reviewGen: -1, reviewVer: -1, reviewPage: 0,
+    deleteSelection: new Map(), blockSelection: new Map(),
     rv: null,            /* 进度页的常驻节点，paintRunning 只改它们，不重建 */
     /* 横幅的「上次画成什么样」签名，没变就一个 DOM 都不碰 */
     bannerSig: '',
@@ -2358,7 +2282,7 @@
 
   function ensureStyleIn(root) {
     var st = el('style');
-    st.textContent = CSS;
+    st.textContent = CSS + REVIEW_CSS;
     root.appendChild(st);
   }
 
@@ -2388,7 +2312,7 @@
     { id: 'cup',      label: '小杯' },
     { id: 'standard', label: '标准' },
     { id: 'kill',     label: '杀戮' },
-    { id: 'atonly',   label: '只屏蔽 @' }
+    { id: 'atonly',   label: '仅自定义规则' }
   ];
 
   var SUBS = [
@@ -2504,8 +2428,6 @@
     var r = Config.saveAndVerify();
     var anchor = (UIState.subHost && UIState.subHost.style.display !== 'none') ? UIState.subPanel : UIState.panel;
     toast(r.ok ? '保存成功' : r.msg, anchor);
-    /* 保存只关面板，不切页签 —— 在「删除 / 拉黑」页点保存，
-       原来会先跳回设置页再关，看起来像按钮点错了 */
     if (r.ok && alsoClose) { closeSub(false); closePanel(); }
   }
 
@@ -2690,11 +2612,14 @@
     UIState.bodyEl = el('div', 'bd');
     UIState.panel.appendChild(UIState.bodyEl);
 
-    var foot = el('div', 'f');
+    var foot = UIState.settingsFoot = el('div', 'f');
     var ok = el('div', 'btn pri', '保存');
     ok.onclick = function () { saveAndToast(true); };
     foot.appendChild(ok);
     UIState.panel.appendChild(foot);
+
+    UIState.reviewFoot = el('div', 'f review-footer');
+    UIState.panel.appendChild(UIState.reviewFoot);
 
     sh.appendChild(UIState.panel);
     (document.body || document.documentElement).appendChild(UIState.host);
@@ -2709,8 +2634,8 @@
     t1.onclick = function () { showTab('set'); };
     navEl.appendChild(t1);
 
-    var t2 = el('div', 'nv' + (UIState.tab === 'act' ? ' on' : ''), '删除 / 拉黑');
-    t2.onclick = function () { showTab('act'); };
+    var t2 = el('div', 'nv' + (UIState.tab === 'act' ? ' on' : ''), '屏蔽记录');
+    t2.onclick = function () { if (UIState.tab !== 'act') openOp(); };
     navEl.appendChild(t2);
   }
 
@@ -2726,11 +2651,17 @@
 
   function drawPanel() {
     if (!UIState.bodyEl) return;
+    var isReview = UIState.tab === 'act';
+    UIState.panel.classList.toggle('review', isReview);
+    UIState.settingsFoot.hidden = isReview;
+    UIState.reviewFoot.hidden = !isReview || UIState.actMode !== 'review';
+    UIState.reviewFoot.textContent = '';
     drawNav();
     UIState.rv = null;   /* 内容区要被清空，常驻的进度节点一并作废 */
     while (UIState.bodyEl.firstChild) UIState.bodyEl.removeChild(UIState.bodyEl.firstChild);
-    if (UIState.tab === 'act') drawAct();
+    if (isReview) drawActions(UIState.bodyEl);
     else drawSettings();
+    UIState.bodyEl.scrollTop = 0;
   }
 
   function drawSettings() {
@@ -2781,14 +2712,7 @@
     bodyEl.appendChild(sr);
   }
 
-  /* ---------- 操作页：删除 / 拉黑 ---------- */
-
-  /*
-   * 「删除 / 拉黑」这一页的重绘入口。
-   * 内容画进主面板的 bodyEl —— 和「屏蔽设置」共用同一个容器，
-   * 所以两边字号、宽度天然一致，也不用再来回切 display。
-   */
-  function drawAct() { drawActions(UIState.bodyEl); }
+  /* ---------- 屏蔽记录与操作确认 ---------- */
 
   /* 重画当前页（操作页内部状态变化时用） */
   function renderOp() {
@@ -2797,133 +2721,185 @@
     drawPanel();
   }
 
-  /* 一个条目：标题 + 右侧计数 + 一句说明 */
-  function opRow(title, count, desc, danger, onclick) {
-    var o = el('div', 'op' + (danger ? ' dg' : '') + (onclick ? '' : ' off'));
-    var t1 = el('div', 't1');
-    t1.appendChild(el('span', null, title));
-    if (count != null) t1.appendChild(el('span', 'cnt', '' + count));
-    o.appendChild(t1);
-    if (desc) o.appendChild(el('div', 't2', desc));
-    if (onclick) o.onclick = onclick;
-    return o;
-  }
-
-  /*
-   * 显式 switch。原来是一串 if + 末尾 return drawConfirm() 兜底，
-   * 非法 actMode 会静默回落到确认页，而 actTargets 还留着上一次的目标。
-   */
   function drawActions(box) {
     switch (UIState.actMode) {
       case 'running': return drawRunning(box);
       case 'done': return drawDone(box);
       case 'danger': return drawDanger(box);
       case 'list': return drawBlockList(box);
-      case 'confirm': return drawConfirm(box);
+      case 'review': return drawReview(box);
     }
-    UIState.actMode = 'confirm';
-    return drawConfirm(box);
   }
 
-  /*
-   * 横幅右侧（误判提醒 + 删除 / 拉黑按钮）的显示开关。
-   * 放在「删除 / 拉黑」页而不是「屏蔽设置」页 —— 它管的是这一页的两个入口，
-   * 用户在这里找它最顺手。和「显示已清条数」共用同一套 .s / .sw 样式。
-   */
-  function bannerActsRow() {
-    var sr = el('div', 's');
-    sr.appendChild(el('span', null, '评论区显示删除 / 拉黑'));
-    var sw = el('div', 'sw' + (Config.showActs() ? ' on' : ''));
-    sw.onclick = function () {
-      var next = !Config.showActs();
-      Settings.setShowActs(next);
-      sw.classList.toggle('on', next);
-      syncBannerActs();
-      /*
-       * 原来关着、现在要露出来：横幅可能压根没建（关掉「显示已清条数」且无命中时
-       * drawBanner 会提前 return），也有可能是 display:none 藏着的。
-       * drawBanner 两条路径都会处理，再补一次 watchMount 兜住「DOM 还没挂上」。
-       */
-      drawBanner();
-      if (next && !bannerShown()) watchMount();
-    };
-    sr.appendChild(sw);
-
-    /* tip 不能塞进 .s —— 那是个 flex 行，塞进去会跟开关并排。单独包一层 */
-    var wrap = el('div');
-    wrap.appendChild(sr);
-    wrap.appendChild(el('div', 'tip',
-      '打开后，评论区顶部「已清 N 条」右边会显示误判提醒和删除 / 拉黑两个按钮。' +
-      '关掉就只能从这个面板进来。'));
-    return wrap;
+  function reviewButton(label, onClick, extraClass) {
+    var button = el('button', 'btn' + (extraClass ? ' ' + extraClass : ''), label);
+    button.type = 'button';
+    button.onclick = onClick;
+    return button;
   }
 
-  function drawConfirm(box) {
-    var bodyEl = box;
-    var delN = Candidates.forDelete().length;
-    var blkN = Candidates.forBlock().length;
-    var lockDel = !!Me.token();     /* 没登录就别给点 */
+  function selectionFor(kind) {
+    return kind === 'del' ? UIState.deleteSelection : UIState.blockSelection;
+  }
 
-    /* 先摆警告：这一页所有操作都不可逆，进来第一眼就该看到 */
-    bodyEl.appendChild(el('div', 'warn', WARN_TEXT));
+  function canTarget(kind, item) {
+    if (Pool.find(item.rpid) !== item) return false;
+    return kind === 'del' ? Candidates.canDelete(item) : Candidates.canBlock(item);
+  }
 
-    /* 入口开关跟在警告后面，不抢警告的位置 */
-    bodyEl.appendChild(bannerActsRow());
-
-    /* --- 删除 --- */
-    bodyEl.appendChild(el('div', 'g', '删除评论'));
-    bodyEl.appendChild(opRow(
-      '删除命中的评论',
-      delN,
-      delN
-        ? '把这次已加载、被判为要屏蔽的评论真正删掉。'
-        : '当前没有命中的评论。先往下滚加载评论，或加个屏蔽词。',
-      true,
-      delN && lockDel ? function () { askDanger('del'); } : null
-    ));
-
-    /* --- 拉黑 --- */
-    bodyEl.appendChild(el('div', 'g', '拉黑用户'));
-    bodyEl.appendChild(opRow(
-      '拉黑发言者',
-      blkN,
-      blkN
-        ? '把发这些评论的人加进黑名单，之后你看不到他们的评论。'
-        : '没有要拉黑的用户。',
-      true,
-      blkN && lockDel ? function () { askDanger('block'); } : null
-    ));
-
-    bodyEl.appendChild(opRow(
-      '已拉黑 ' + Ledger.count() + ' 人',
-      null,
-      '看看本地记下的黑名单，方便回头手动解除。',
-      false,
-      function () { UIState.actMode = 'list'; renderOp(); }
-    ));
-
-    /* --- 风险说明 --- */
-    var rk = el('div', 'risk');
-    rk.innerHTML = '';
-    rk.appendChild(el('b', null, '删除会直接调用 B 站接口'));
-    rk.appendChild(document.createTextNode(
-      '，只能删自己稿件下的评论；不是自己的稿件会立刻失败，不会误删。' +
-      '删掉的评论没法恢复。'));
-    bodyEl.appendChild(rk);
-
-    if (!lockDel) {
-      var w1 = el('div', 'risk');
-      w1.textContent = '没读到登录信息（bili_jct），这两个功能用不了。刷新页面、确认已登录后再试。';
-      bodyEl.appendChild(w1);
+  function reviewCheckbox(label, kind, item, enabled, update) {
+    var input = el('input');
+    input.type = 'checkbox';
+    input.disabled = !enabled;
+    input.setAttribute('aria-label', label);
+    if (enabled) {
+      var selection = selectionFor(kind);
+      var key = kind === 'del' ? item.rpid : item.mid;
+      input.checked = selection.has(key);
+      input.onchange = function () {
+        if (input.checked) selection.set(key, item);
+        else selection.delete(key);
+        update();
+      };
     }
+    return input;
+  }
+
+  function drawReviewGroup(group, items, canAct, update) {
+    var name = group.name || '未知用户';
+    var container = el('li', 'review-group');
+    var header = el('div', 'review-author');
+    var author = el('div', 'review-name', name);
+    author.appendChild(el('span', 'review-meta',
+      (group.mid ? 'UID ' + group.mid + ' · ' : '') + group.items.length + ' 条'));
+    header.appendChild(author);
+    var choice = el('label', 'review-choice');
+    if (group.mid && Ledger.hasMid(group.mid)) {
+      choice.textContent = '已拉黑';
+    } else {
+      choice.appendChild(reviewCheckbox('拉黑用户 ' + name, 'block', group.blockTarget,
+        canAct && !!group.blockTarget, update));
+      choice.appendChild(el('span', null, '拉黑用户'));
+    }
+    header.appendChild(choice);
+    container.appendChild(header);
+
+    var entries = el('ul', 'review-entries');
+    items.forEach(function (item) {
+      var text = item.text || '（这条评论没有返回文字）';
+      var row = el('li');
+      var label = el('label', 'review-item');
+      label.appendChild(reviewCheckbox('选择删除评论 ' + text, 'del', item,
+        canAct && Candidates.canDelete(item), update));
+      var content = el('span');
+      content.appendChild(el('span', 'review-text', text));
+      var meta = item.root ? '楼中楼' : '一级评论';
+      if (item.hidden === 2) meta += ' · 随整楼隐藏';
+      if (Ledger.isDeleted(item.rpid)) meta += ' · 已删除';
+      content.appendChild(el('span', 'review-meta', meta));
+      label.appendChild(content);
+      row.appendChild(label);
+      entries.appendChild(row);
+    });
+    container.appendChild(entries);
+    return container;
+  }
+
+  function drawReview(box) {
+    if (UIState.reviewGen !== Page.gen()) {
+      UIState.reviewGen = Page.gen();
+      UIState.reviewPage = 0;
+      UIState.deleteSelection.clear();
+      UIState.blockSelection.clear();
+    }
+    UIState.reviewVer = Pool.ver();
+    ['del', 'block'].forEach(function (kind) {
+      var selection = selectionFor(kind);
+      selection.forEach(function (item, key) {
+        if (!canTarget(kind, item)) selection.delete(key);
+      });
+    });
+
+    var canAct = !!Me.token() && Me.ready() && !Job.isRunning();
+    var review = Candidates.review();
+    var heading = el('h2', 'review-title', '已屏蔽评论');
+    heading.tabIndex = -1;
+    box.appendChild(heading);
+    if (review.count) {
+      box.appendChild(el('div', 'warn', WARN_TEXT));
+      box.appendChild(el('p', 'tip', '勾选评论可删除该条，勾选用户名旁的选框可拉黑整个账号。'));
+      if (!canAct) box.appendChild(el('p', 'tip', '登录信息就绪后可删除或拉黑。'));
+    } else {
+      box.appendChild(el('p', 'empty', '当前没有可展示的屏蔽评论'));
+    }
+    if (Counter.total() > review.count) {
+      box.appendChild(el('p', 'tip', '已清 ' + Counter.total() + ' 条，其中 ' +
+        (Counter.total() - review.count) + ' 条暂无可展示的内容。'));
+    }
+
+    var remove = reviewButton('', function () { askDanger('del'); }, 'dg');
+    var block = reviewButton('', function () { askDanger('block'); });
+    function updateButtons() {
+      remove.textContent = '删除所选评论（' + UIState.deleteSelection.size + '）';
+      remove.disabled = !canAct || !UIState.deleteSelection.size;
+      block.textContent = '拉黑所选用户（' + UIState.blockSelection.size + '）';
+      block.disabled = !canAct || !UIState.blockSelection.size;
+    }
+
+    var pageSize = 60;
+    var pages = Math.max(1, Math.ceil(review.count / pageSize));
+    UIState.reviewPage = Math.min(UIState.reviewPage, pages - 1);
+    var start = UIState.reviewPage * pageSize, end = start + pageSize;
+    var list = el('ul', 'review-list'), offset = 0;
+    for (var i = 0; i < review.groups.length && offset < end; i++) {
+      var group = review.groups[i], next = offset + group.items.length;
+      if (next > start) {
+        list.appendChild(drawReviewGroup(group, group.items.slice(Math.max(0, start - offset),
+          end - offset), canAct, updateButtons));
+      }
+      offset = next;
+    }
+    box.appendChild(list);
+
+    if (pages > 1) {
+      var pager = el('div', 'review-pages');
+      var prev = reviewButton('上一页', function () { UIState.reviewPage--; renderOp(); });
+      prev.disabled = UIState.reviewPage === 0;
+      var nextPage = reviewButton('下一页', function () { UIState.reviewPage++; renderOp(); });
+      nextPage.disabled = UIState.reviewPage + 1 === pages;
+      pager.appendChild(prev);
+      pager.appendChild(el('span', 'review-meta', '第 ' + (UIState.reviewPage + 1) + ' / ' + pages + ' 页'));
+      pager.appendChild(nextPage);
+      box.appendChild(pager);
+    }
+    box.appendChild(reviewButton('已拉黑 ' + Ledger.count() + ' 人', function () {
+      UIState.actMode = 'list';
+      renderOp();
+    }, 'gh'));
+    UIState.reviewFoot.appendChild(remove);
+    UIState.reviewFoot.appendChild(block);
+    updateButtons();
+  }
+
+  function returnToReview() {
+    UIState.actMode = 'review';
+    UIState.actTargets = [];
+    renderOp();
   }
 
   function askDanger(kind) {
+    if (UIState.reviewGen !== Page.gen()) { returnToReview(); return; }
+    var targets = Array.from(selectionFor(kind).values());
+    if (!targets.length) return;
+    if (!targets.every(function (item) { return canTarget(kind, item); })) {
+      returnToReview();
+      toast('部分所选项目已变更，请重新确认', UIState.panel);
+      return;
+    }
     UIState.actKind = kind;
-    UIState.actTargets = kind === 'del' ? Candidates.forDelete() : Candidates.forBlock();
-    if (!UIState.actTargets.length) { toast('没有可操作的目标', UIState.panel); return; }
+    UIState.actTargets = targets;
     UIState.actMode = 'danger';
-    renderOp();          /* 重画的是操作页，不是主面板 */
+    renderOp();
   }
 
   function drawDanger(box) {
@@ -2936,47 +2912,39 @@
     var bx = el('div');
     var p1 = el('div', 'op');
     p1.appendChild(el('div', 't1', (isDel ? '删除 ' : '拉黑 ') + n + (isDel ? ' 条评论' : ' 位用户')));
-    p1.appendChild(el('div', 't2', isDel
-      ? '这一步不可撤销。删完如果还想屏蔽，靠的是屏蔽规则，不是删。'
-      : '拉黑立刻生效，之后你在这台账号上再也看不到这些人。'));
     bx.appendChild(p1);
     bodyEl.appendChild(bx);
 
     var rk = el('div', 'risk');
     rk.textContent = isDel
-      ? '删除调用的是 B 站的真实删除接口。如果不是你自己的稿件，接口会拒绝，下面的进度里会显示失败，不会造成误删。'
-      : '拉黑调用的是真实的黑名单接口，会改变你的账号关系。想撤回要去个人空间的黑名单里一个个移除。';
+      ? '只能删除自己稿件下的评论，删除后无法恢复。'
+      : '所选用户将加入 B 站黑名单，可在 B 站的黑名单里解除。';
+    if (isDel && UIState.actTargets.some(function (item) { return !item.root; })) {
+      rk.textContent += ' 删除一级评论可能同时移除该楼的回复。';
+    }
     bodyEl.appendChild(rk);
 
     var f = el('div', 'f2');
-    var back = el('div', 'btn gh', '取消');
-    back.onclick = function () { UIState.actMode = 'confirm'; renderOp(); };
+    var back = reviewButton('取消', returnToReview, 'gh');
     f.appendChild(back);
-    var go = el('div', 'btn dg', isDel ? '确认删除' : '确认拉黑');
-    go.onclick = function () {
+    var go = reviewButton(isDel ? '确认删除' : '确认拉黑', function () {
       /* 面板可能搁了一夜，登录态失效了就别白跑一批（会刷风控额度） */
       Me.resetToken();
       if (!Me.token()) { toast('登录状态失效了，刷新页面再试', UIState.panel); return; }
       if (Job.isRunning()) { toast('已经有一个任务在跑了', UIState.panel); return; }
-      /*
-       * 目标是在哪个稿件上选出来的，开工时记下来交给执行器。
-       * 用户点完确认再切视频，代数就变了，任务会立刻停 ——
-       * 原来这个信息是「当前稿件 oid」，而 oid 在切到空评论区时压根拿不到。
-       */
-      var gen = Page.gen();
+      var targets = UIState.actTargets;
+      if (UIState.reviewGen !== Page.gen() ||
+          !targets.every(function (item) { return canTarget(UIState.actKind, item); })) {
+        returnToReview();
+        toast('部分所选项目已变更，请重新确认', UIState.panel);
+        return;
+      }
+      if (isDel) {
+        targets = targets.slice().sort(function (a, b) { return Number(!!b.root) - Number(!!a.root); });
+      }
       UIState.actMode = 'running';
-      if (!isDel) { Job.start('block', UIState.actTargets); return; }
-      /*
-       * 删除前等一拍再开工。
-       * 用户点完确认后常常紧接着就切视频，而第一枪是在点击后的下一帧就打出去的 ——
-       * 那时候新页面的首屏请求还没到，currentOid 仍是旧值，比对拦不住。
-       * 等等看这一小段时间里有没有发生页面切换，能挡住绝大多数误删。
-       */
-      toast('即将开始删除，若切走页面会自动中止', UIState.panel);
-      setTimeout(function () {
-        Job.start('del', UIState.actTargets, gen);
-      }, Pure.TIMING.delStartDelay);
-    };
+      Job.start(UIState.actKind, targets, UIState.reviewGen, isDel ? Pure.TIMING.delStartDelay : 0);
+    }, 'dg');
     f.appendChild(go);
     bodyEl.appendChild(f);
   }
@@ -3009,8 +2977,7 @@
     box.appendChild(rk);
 
     var f = el('div', 'f2');
-    var st = el('div', 'btn', '停止');
-    st.onclick = function () { Job.stop(); };
+    var st = reviewButton('停止', function () { Job.stop(); });
     f.appendChild(st);
     box.appendChild(f);
 
@@ -3071,18 +3038,16 @@
         wrap.appendChild(document.createTextNode('…还有 ' + (j.errs.length - 4) + ' 条'));
       }
       bodyEl.appendChild(wrap);
-    } else if (j.ok) {
-      bodyEl.appendChild(el('div', 'tip', j.kind === 'del'
-        ? '删掉的评论不会再出现。想连人一起治，切到拉黑那一栏。'
-        : '这 ' + j.ok + ' 位用户已经进黑名单了，可以在下面看到。'));
     }
 
     var f = el('div', 'f2');
-    var back = el('div', 'btn', '返回');
-    back.onclick = function () { UIState.actMode = 'confirm'; renderOp(); };
+    var back = reviewButton('返回记录', returnToReview);
     f.appendChild(back);
-    var cl = el('div', 'btn pri', '完成');
-    cl.onclick = function () { UIState.actMode = 'confirm'; closeOp(); };
+    var cl = reviewButton('完成', function () {
+      UIState.actTargets = [];
+      UIState.actMode = 'review';
+      closeOp();
+    }, 'pri');
     f.appendChild(cl);
     bodyEl.appendChild(f);
   }
@@ -3113,8 +3078,7 @@
     }
 
     var f = el('div', 'f2');
-    var back = el('div', 'btn', '返回');
-    back.onclick = function () { UIState.actMode = 'confirm'; renderOp(); };
+    var back = reviewButton('返回记录', returnToReview);
     f.appendChild(back);
     var clr = el('div', 'btn gh', '清空记录');
     clr.onclick = function () {
@@ -3128,7 +3092,7 @@
 
   /* ---------- 操作页的可见性 / 进度刷新 ---------- */
 
-  /* 「删除 / 拉黑」这一页现在正开着吗（主面板可见 + 停在这一页） */
+  /* 主面板可见且停在屏蔽记录页。 */
   function actVisible() {
     return !!(UIState.host && UIState.host.style.display !== 'none' && UIState.tab === 'act');
   }
@@ -3144,19 +3108,30 @@
     if (!paintRunning()) renderOp();
   }
 
-  function onJobEnd(j) {
-    /* 面板没开着就别改成 done：用户关掉去干别的，回来应该看到候选页而不是上个任务的完成页 */
-    UIState.actMode = actVisible() ? 'done' : 'confirm';
+  function onJobEnd() {
+    UIState.actTargets = [];
+    UIState.actMode = actVisible() ? 'done' : 'review';
     if (actVisible()) renderOp();
-    if (j.kind === 'del' && j.ok) { Counter.reset(); drawBanner(); }
   }
 
-  /* 打开主面板并停到「删除 / 拉黑」这一页 */
   function openOp() {
+    UIState.actMode = Job.isRunning() ? 'running' : 'review';
+    UIState.actTargets = [];
+    UIState.tab = 'act';
     openPanel();
-    /* 有任务在跑就停在进度页，别把用户踢回复选框 */
-    UIState.actMode = Job.isRunning() ? 'running' : 'confirm';
-    showTab('act');
+    var heading = UIState.bodyEl.querySelector('.review-title');
+    if (heading) heading.focus({ preventScroll: true });
+  }
+
+  function refreshReview() {
+    if (!actVisible()) return;
+    if (UIState.actMode === 'danger' && UIState.reviewGen !== Page.gen()) {
+      returnToReview();
+    } else if (UIState.actMode === 'review' && UIState.reviewVer !== Pool.ver()) {
+      var scroll = UIState.reviewGen === Page.gen() ? UIState.bodyEl.scrollTop : 0;
+      renderOp();
+      UIState.bodyEl.scrollTop = scroll;
+    }
   }
 
   /* 从操作页回到「屏蔽设置」 */
@@ -3209,7 +3184,7 @@
 
     var sh = UIState.bHost.attachShadow({ mode: 'open' });
     var st = el('style');
-    st.textContent = CSS + INJ_CSS;
+    st.textContent = INJ_CSS;
     sh.appendChild(st);
 
     var bar = el('div', 'dfy-b');
@@ -3217,57 +3192,12 @@
     UIState.bName = el('span', 'dfy-n');
     bar.appendChild(UIState.bName);
 
-    /*
-     * 「已清 N 条」右边紧跟一句警告，宽度不够时自动换行到下一行。
-     * 警告和按钮组默认是收起的（config.showActs），露不露由 syncBannerActs
-     * 决定 —— 建的时候只保证节点齐备，别在这里写死可见性。
-     */
-    UIState.bWarn = el('span', 'dfy-w', WARN_TEXT);
-    UIState.bWarn.title = WARN_TEXT;
-    bar.appendChild(UIState.bWarn);
-
-    UIState.bActs = el('div', 'dfy-a');
-    UIState.bDel = el('span', 'dfy-btn dfy-dg', '删除');
-    UIState.bDel.title = '把命中的评论真正删掉（只能删自己稿件下的）';
-    UIState.bDel.onclick = function () { quickAct('del'); };
-    UIState.bActs.appendChild(UIState.bDel);
-
-    UIState.bBlk = el('span', 'dfy-btn', '拉黑');
-    UIState.bBlk.title = '把发这些评论的人加进黑名单';
-    UIState.bBlk.onclick = function () { quickAct('block'); };
-    UIState.bActs.appendChild(UIState.bBlk);
-
-    bar.appendChild(UIState.bActs);
+    var view = el('button', 'dfy-btn', '查看');
+    view.type = 'button';
+    view.setAttribute('aria-label', '查看已屏蔽评论');
+    view.onclick = openOp;
+    bar.appendChild(view);
     sh.appendChild(bar);
-    syncBannerActs();
-  }
-
-  /*
-   * 横幅右侧（误判提醒 + 删除 / 拉黑按钮）显不显示，只看 config.showActs 一个来源。
-   *
-   * 藏起来用 display:none 而不是摘节点，和 drawBanner 里「整条横幅该藏」是同一套做法：
-   * 摘掉再插回来要重新走一遍 Shadow DOM 里的布局，而且节点在 JS 里还有引用
-   * （bDel / bBlk 的置灰状态、updateBannerText 的签名守卫都依赖它们）。
-   * 这里只在状态真的变了才碰 style，避免每次 drawBanner 都写一次 DOM。
-   */
-  function syncBannerActs() {
-    /* 显示时不写死 flex，留给 CSS 里的 .dfy-a{display:flex} —— 一处定义，别两处维护 */
-    var v = Config.showActs() ? '' : 'none';
-    if (UIState.bWarn && UIState.bWarn.style.display !== v) UIState.bWarn.style.display = v;
-    if (UIState.bActs && UIState.bActs.style.display !== v) UIState.bActs.style.display = v;
-  }
-
-  /* 从评论区顶部按钮直接进确认页：不开主面板，少两步点击 */
-  function quickAct(kind) {
-    /* 任务在跑的时候，点顶部按钮只应该是「回去看进度」，不能把进度页覆盖成确认页 */
-    if (Job.isRunning()) { openOp(); return; }
-    UIState.actKind = kind;
-    UIState.actTargets = kind === 'del' ? Candidates.forDelete() : Candidates.forBlock();
-    if (!UIState.actTargets.length) { toast('没有可操作的目标', UIState.panel); return; }
-    if (!Me.token()) { toast('没读到登录信息，先刷新页面', UIState.panel); return; }
-    UIState.actMode = 'danger';
-    openPanel();
-    showTab('act');
   }
 
   /*
@@ -3283,43 +3213,24 @@
       .then(function () {
         bannerQ = 0;
         drawBanner();
+        refreshReview();
       });
   }
 
   function updateBannerText() {
     var bName = UIState.bName;
     if (!bName) return;
-    /*
-     * 先把 cookie 读完再写 DOM。反过来（写完 DOM 再读 document.cookie）
-     * 会强制一次同步样式重算，实测单次成本从 3.7us 涨到 17.3us。
-     * 这也是为什么 canAct 必须在所有 DOM 写之前取。
-     */
-    var canAct = !!Me.token();
-    var c = Candidates.refresh();
     var dk = isDark();
 
-    /*
-     * 整条横幅的「上次画成什么样」由一个签名概括：
-     * 计数、候选数、开关、登录态、主题。签名没变就一个 DOM 都不碰。
-     * 原来只守卫了左半边文案，按钮的 textContent / data-off / 主题类
-     * 每次 updateBannerText 都无条件重写（实测约 3.6us/次）。
-     */
-    var sig = Counter.totalR() + '/' + Counter.totalS() + '/' + c.d + '/' + c.b + '/' +
-              (Config.showCount() ? 1 : 0) + (Config.showActs() ? 1 : 0) +
-              (canAct ? 1 : 0) + (dk ? 1 : 0);
+    var sig = Counter.totalR() + '/' + Counter.totalS() + '/' + Config.showCount() + '/' + dk;
     if (sig === UIState.bannerSig) return;
     UIState.bannerSig = sig;
 
-    /* 开关是签名的一部分，走到这里的路径里可能已经翻过面了，顺手对齐一次 */
-    syncBannerActs();
-
-    var txt = Config.showCount() ? ('已清 ' + Counter.total() + ' 条') : '大肥鱼工具';
-    var tip = '一级评论 ' + Counter.totalR() + ' 条 · 楼中楼 ' + Counter.totalS() + ' 条';
+    var txt = Config.showCount() ? ('已清 ' + Counter.total() + ' 条') : '屏蔽记录';
+    var tip = Config.showCount()
+      ? '一级评论 ' + Counter.totalR() + ' 条 · 楼中楼 ' + Counter.totalS() + ' 条' : '';
     if (bName.textContent !== txt) bName.textContent = txt;
     if (bName.title !== tip) bName.title = tip;
-
-    setActBtn(UIState.bDel, '删除', c.d, canAct);
-    setActBtn(UIState.bBlk, '拉黑', c.b, canAct);
 
     /*
      * 深色主题的类必须加在 shadow 内部的 .dfy-b 上。
@@ -3327,19 +3238,6 @@
      * 宿主在 shadow 外面，选择器永远匹配不到，深色模式下横幅一直是浅色。
      */
     if (UIState.bBar) UIState.bBar.classList.toggle('dfy-dk', dk);
-  }
-
-  /* 横幅上「删除 N / 拉黑 N」按钮：没目标或没登录就置灰 */
-  function setActBtn(btn, label, n, canAct) {
-    if (!btn) return;
-    var txt = n ? (label + ' ' + n) : label;
-    if (btn.textContent !== txt) btn.textContent = txt;
-    var off = !(n && canAct);
-    if (off !== !!btn.__dfyOff) {
-      btn.__dfyOff = off;
-      if (off) btn.setAttribute('data-off', '1');
-      else btn.removeAttribute('data-off');
-    }
   }
 
   /*
@@ -3351,18 +3249,16 @@
     return !!(UIState.bHost && UIState.bHost.isConnected && UIState.bHost.style.display !== 'none');
   }
 
+  function shouldShowBanner() { return Config.showCount() || Counter.total() > 0; }
+
   function drawBanner() {
-    /*
-     * 关掉「显示已清条数」之后，这一条就不该天天挂在评论区顶上；
-     * 但只要有东西可删 / 可拉黑，还是要露出来当入口。
-     */
-    if (!Config.showCount() && !Candidates.anyHit()) {
+    if (!shouldShowBanner()) {
       /*
        * 藏起来而不是摘掉：bHost 里是 Shadow DOM + 十几 KB 的 CSS，
        * 一旦置空，下次有命中就要重新 attachShadow 并重新解析整份样式
        * （实测一次 ≈114us，其中绝大部分是 CSS 解析）。
        */
-      if (UIState.bHost) { syncBannerActs(); UIState.bHost.style.display = 'none'; UIState.bannerSig = ''; }
+      if (UIState.bHost) { UIState.bHost.style.display = 'none'; UIState.bannerSig = ''; }
       return;
     }
     /*
@@ -3394,7 +3290,7 @@
 
   function tickMount() {
     UIState.mountTimer = 0;
-    if (!Config.showCount() && !Candidates.anyHit()) return;
+    if (!shouldShowBanner()) return;
     if (bannerShown()) return;
     if (++UIState.mountTries > MOUNT_MAX) return;
     drawBanner();
@@ -3427,7 +3323,7 @@
 
   function tickDog() {
     UIState.dogTimer = 0;
-    if (!Config.showCount() && !Candidates.anyHit()) { watchDog(); return; }
+    if (!shouldShowBanner()) { watchDog(); return; }
     if (!bannerShown()) {
       UIState.mountTries = 0;          /* 重新给一次短窗口的密集重试 */
       drawBanner();
@@ -3468,7 +3364,6 @@
     /* 状态层的变更回调要用来刷横幅，但不想让状态层认识 drawBanner */
     refresh: function () { drawBanner(); },
     queueBanner: queueBanner,
-    quickAct: quickAct,
     saveAndToast: saveAndToast,
     /* 测试 / 设置页要读的界面状态 */
     state: function () { return UIState; }
@@ -3491,7 +3386,7 @@
   CounterSink.setHandlers(
     function () {
       UI.queueBanner();
-      if (Config.showCount() && !UI.bannerShown()) UI.watchMount();
+      if (!UI.bannerShown()) UI.watchMount();
     },
     null
   );
@@ -3500,7 +3395,7 @@
   Settings.bind(function () { UI.drawBanner(); });
 
   /* 任务进度 / 收尾 -> 重画操作页 */
-  Job.bind(function () { UI.updateJobUI(); }, function (j) { UI.onJobEnd(j); });
+  Job.bind(function () { UI.updateJobUI(); }, function () { UI.onJobEnd(); });
 
   /* 换稿件时把正在跑的任务停掉（任务手里的目标是上一个稿件的） */
   Lifecycle.onReset(function () { Job.abortForPageChange(); });
@@ -3557,11 +3452,9 @@
     UI.watchTheme();
     UI.watchDog();
     Net.fetchSelf(function () {
-      /* 就绪前候选是「全部排除」的，这里把数字刷一遍 */
+      /* 登录信息就绪后，刷新记录页的操作可用性。 */
       Pool.bump();
       UI.queueBanner();
-      var st = UI.state();
-      if (UI.actVisible() && st.actMode === 'confirm') UI.renderOp();
     });
     /* 关掉计数时也要插，只是没有命中就不显示 —— 露不露由 drawBanner 自己判断 */
     UI.drawBanner();
